@@ -40,10 +40,14 @@ ADMIN_PASSWORD=test BOT_TOKEN=123:abc node server.js
 
 ## Деплой на Bothost
 
-1. Зарегистрируйтесь на [bothost.ru](https://bothost.ru) и создайте нового бота (Node.js).
+Репозиторий содержит `Dockerfile`, который жёстко закрепляет рантайм
+(Node.js 20) и точку входа (`node server.js`), поэтому автодетект платформы
+не сможет выбрать чужой шаблон. Если платформа просит указать главный файл
+вручную — выберите **`server.js`** (НЕ `scripts/…`, НЕ Python-шаблон).
+
+1. Зарегистрируйтесь на [bothost.ru](https://bothost.ru) и создайте нового бота.
 2. Подключите репозиторий `VinylRUS/degrabackend` (Git-деплой; для приватной репы —
-   deploy-ключ или токен в настройках Bothost). Автодетект найдёт `package.json`,
-   команда запуска — `npm start` (т.е. `node server.js`).
+   deploy-ключ или токен в настройках Bothost).
 3. В настройках бота задайте переменные окружения: `ADMIN_PASSWORD`, `BOT_TOKEN`
    (и при необходимости `INTERNAL_VOTE_TOKEN`, `CORS_ORIGINS`).
 4. Данные пишутся в `/app/data` — при деплоях не теряются (см. документацию Bothost
@@ -51,6 +55,9 @@ ADMIN_PASSWORD=test BOT_TOKEN=123:abc node server.js
 5. Привяжите домен/поддомен (например `api.2026.degradach.ru`) к веб-приложению —
    Bothost выдаёт HTTPS-сертификат автоматически. Сервер слушает `0.0.0.0:$PORT`.
 6. Проверьте: `https://<ваш-домен>/health` → `{"ok":true}`.
+
+Если Bothost предлагает сборку без Dockerfile (прямой запуск Node): главный файл —
+`server.js`, команда запуска — `npm start`, `npm install` не нужен (зависимостей нет).
 
 ### Подключение к сайту
 
