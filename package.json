@@ -1,0 +1,14 @@
+{
+  "name": "degrabackend",
+  "version": "1.0.0",
+  "description": "Бэкенд премии «Деградач · 2026»: API номинаций и голосования + служебная панель жюри",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=16"
+  },
+  "license": "MIT",
+  "private": true
+}

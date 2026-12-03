@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Служебная панель — Деградач · 2026</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Prata&family=PT+Serif:ital,wght@0,400;0,700;1,400&family=PT+Sans+Narrow:wght@400;700&family=PT+Mono&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/admin/admin.css">
+</head>
+<body>
+  <div class="grain" aria-hidden="true"></div>
+
+  <!-- ======== вход ======== -->
+  <section class="login" id="login" hidden>
+    <form class="login__card" id="login-form">
+      <div class="login__ears"><span>премия сообщества</span><span class="login__ears-mid">служебный вход</span><span>«Деградач»</span></div>
+      <h1 class="login__title">Жюри</h1>
+      <div class="login__sub">панель модерации и подсчёта · <b>2026</b></div>
+      <label class="field">
+        <span class="field__label">Пароль</span>
+        <input class="field__input" type="password" id="login-password" autocomplete="current-password" required>
+      </label>
+      <p class="login__error" id="login-error" hidden></p>
+      <button class="stamp-btn stamp-btn--wide" type="submit">Войти</button>
+    </form>
+  </section>
+
+  <!-- ======== приложение ======== -->
+  <div id="app" hidden>
+    <header class="masthead">
+      <div class="wrap">
+        <div class="masthead__ears">
+          <span>премия «Деградач»</span>
+          <span class="masthead__topline">служебная панель</span>
+          <span id="now-date"></span>
+        </div>
+        <nav class="tabs" id="tabs">
+          <button class="tabs__btn" data-tab="overview">Обзор</button>
+          <button class="tabs__btn" data-tab="applications">Заявки</button>
+          <button class="tabs__btn" data-tab="categories">Номинации</button>
+          <button class="tabs__btn" data-tab="tallies">Голоса</button>
+          <button class="tabs__btn" data-tab="results">Итоги</button>
+          <button class="tabs__btn" data-tab="audit">Журнал</button>
+          <span class="tabs__spring"></span>
+          <button class="tabs__btn tabs__btn--logout" id="logout">Выйти</button>
+        </nav>
+      </div>
+    </header>
+
+    <main class="wrap main">
+
+      <!-- Обзор -->
+      <section class="view" id="view-overview" hidden>
+        <div class="cards" id="ov-cards"></div>
+
+        <div class="panel">
+          <h2 class="panel__title">Стадия премии</h2>
+          <p class="hint" id="ov-stage-hint"></p>
+          <div class="stage-row" id="ov-stages"></div>
+          <button class="ghost-btn" id="ov-stage-auto" hidden>Вернуть автоматическое переключение по датам</button>
+        </div>
+
+        <div class="panel">
+          <h2 class="panel__title">Календарь (МСК)</h2>
+          <div class="grid-2">
+            <label class="field"><span class="field__label">Конец приёма заявок</span>
+              <input class="field__input" type="datetime-local" id="date-applicationsEnd"></label>
+            <label class="field"><span class="field__label">Конец модерации</span>
+              <input class="field__input" type="datetime-local" id="date-moderationEnd"></label>
+            <label class="field"><span class="field__label">Начало голосования</span>
+              <input class="field__input" type="datetime-local" id="date-votingStart"></label>
+            <label class="field"><span class="field__label">Конец голосования</span>
+              <input class="field__input" type="datetime-local" id="date-votingEnd"></label>
+          </div>
+          <button class="stamp-btn" id="dates-save">Сохранить календарь</button>
+        </div>
+
+        <div class="panel">
+          <h2 class="panel__title">Ссылка голосования и режим шортлиста</h2>
+          <label class="field"><span class="field__label">voteUrl (кнопка/бот/миниапп; пусто = скрыто)</span>
+            <input class="field__input" type="url" id="vote-url" placeholder="https://t.me/… или https://…/vote"></label>
+          <div class="row">
+            <span class="field__label">Источник шортлиста:</span>
+            <label class="chip"><input type="radio" name="source" value="demo"> demo — на сайте плашка «демо»</label>
+            <label class="chip"><input type="radio" name="source" value="jury"> jury — боевой список</label>
+          </div>
+          <p class="hint" id="ov-auth-hint"></p>
+          <button class="stamp-btn" id="meta-save">Сохранить</button>
+        </div>
+      </section>
+
+      <!-- Заявки -->
+      <section class="view" id="view-applications" hidden>
+        <div class="panel">
+          <div class="row row--between">
+            <h2 class="panel__title">Заявки на номинирование</h2>
+            <div class="filters" id="app-filters">
+              <button class="chip-btn active" data-status="pending">На рассмотрении</button>
+              <button class="chip-btn" data-status="approved">Одобрены</button>
+              <button class="chip-btn" data-status="rejected">Отклонены</button>
+              <button class="chip-btn" data-status="">Все</button>
+            </div>
+          </div>
+          <div id="app-list" class="app-list"></div>
+        </div>
+      </section>
+
+      <!-- Номинации -->
+      <section class="view" id="view-categories" hidden>
+        <div class="panel">
+          <h2 class="panel__title">Новая номинация</h2>
+          <div class="row">
+            <label class="field field--grow"><span class="field__label">Название (например: Стример года)</span>
+              <input class="field__input" id="cat-new-title"></label>
+            <label class="field field--grow"><span class="field__label">Подпись (необязательно)</span>
+              <input class="field__input" id="cat-new-note"></label>
+            <button class="stamp-btn" id="cat-new-add">Добавить</button>
+          </div>
+        </div>
+        <div id="cat-list"></div>
+      </section>
+
+      <!-- Голоса -->
+      <section class="view" id="view-tallies" hidden>
+        <div class="panel">
+          <div class="row row--between">
+            <h2 class="panel__title">Текущий подсчёт</h2>
+            <div class="row">
+              <button class="ghost-btn" id="tally-refresh">Обновить</button>
+              <button class="ghost-btn" id="export-btn">Экспорт бюллетеней</button>
+            </div>
+          </div>
+          <p class="hint" id="tally-voters"></p>
+          <div id="tally-list"></div>
+        </div>
+      </section>
+
+      <!-- Итоги -->
+      <section class="view" id="view-results" hidden>
+        <div class="panel" id="results-publish">
+          <h2 class="panel__title">Подведение итогов</h2>
+          <p class="hint">Подсчёт доступен в любой момент, публиковать стоит после 31 декабря. Публикация фиксирует победителей, переключает стадию на «Итоги» и включает <code>/api/results</code> для сайта.</p>
+          <div id="results-ties"></div>
+          <div class="row">
+            <button class="stamp-btn" id="results-preview">Посчитать сейчас</button>
+            <button class="stamp-btn stamp-btn--red" id="results-finalize" hidden>Опубликовать итоги</button>
+          </div>
+          <div id="results-preview-out" class="tally-list"></div>
+        </div>
+        <div class="panel" id="results-published" hidden>
+          <h2 class="panel__title">Итоги опубликованы</h2>
+          <div id="results-final-out"></div>
+          <p class="hint">Стадия закреплена на «Итоги». Сайт сам покажет победителей в секции «Итоги».</p>
+        </div>
+      </section>
+
+      <!-- Журнал -->
+      <section class="view" id="view-audit" hidden>
+        <div class="panel">
+          <div class="row row--between">
+            <h2 class="panel__title">Журнал действий</h2>
+            <button class="ghost-btn" id="audit-refresh">Обновить</button>
+          </div>
+          <div class="table-wrap">
+            <table class="table" id="audit-table">
+              <thead><tr><th>Время (МСК)</th><th>Кто</th><th>Действие</th><th>Детали</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+    </main>
+
+    <footer class="foot">премия «Деградач» · служебная панель · данные хранятся на сервере</footer>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+  <script src="/admin/admin.js"></script>
+</body>
+</html>
