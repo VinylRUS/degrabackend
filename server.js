@@ -135,6 +135,14 @@ async function apiState(req, res) {
     stage,
     votingOpensAt: store.db.dates.votingStart,
     votingClosesAt: store.db.dates.votingEnd,
+    /* Полное расписание стадий: сайт рисует календарь и заглушку «Скоро что-то
+     * будет…» по этим датам — жюри меняет расписание в панели, сайт следует. */
+    dates: {
+      applicationsEnd: store.db.dates.applicationsEnd,
+      moderationEnd: store.db.dates.moderationEnd,
+      votingStart: store.db.dates.votingStart,
+      votingEnd: store.db.dates.votingEnd
+    },
     telegramBot: BOT_TOKEN ? (botUsername || null) : null,
     resultsAvailable: !!store.db.results
   }, { 'Cache-Control': 'public, max-age=30' });
