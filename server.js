@@ -12,7 +12,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 const { Store } = require('./lib/store');
-const { validateInitData } = require('./lib/telegram');
+const { validateLoginWidget } = require('./lib/telegram');
 const { slugify, uniqueSlug, readBody, parseCookies, sendJson, makeRateLimiter, isIsoDate } = require('./lib/util');
 
 const PORT = Number(process.env.PORT || 3000);
@@ -22,7 +22,7 @@ const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || crypto.randomBytes(12).toSt
 const INTERNAL_VOTE_TOKEN = process.env.INTERNAL_VOTE_TOKEN || null; // для бота (вариант A спеки)
 const BOT_TOKEN = process.env.BOT_TOKEN || null;                     // для initData (вариант B спеки)
 const CORS_ORIGINS = (process.env.CORS_ORIGINS ||
-  'https://2026.degradach.ru,http://localhost:8000,http://localhost:3000')
+  'https://2026.degradach.ru,http://localhost:8000,http://localhost:3000,http://127.0.0.1:8000,http://127.0.0.1:8899')
   .split(',').map((s) => s.trim()).filter(Boolean);
 
 const store = new Store();
@@ -65,7 +65,42 @@ function applyCors(req, res) {
   return false;
 }
 
-/* ---------- статика (админка и страница голосования) ---------- */
+/* ---------- Telegram Login Widget: имя бота ---------- */
+
+/* Кэш ответа getMe: чтобы /api/state не ходил в Telegram на каждый запрос. */
+let botUsernameCache = null; // { username, ts }
+
+async function fetchBotUsername() {
+  if (botUsernameCache && Date.now() - botUsernameCache.ts < 3600e3) {
+    return botUsernameCache.username;
+  }
+  if (!BOT_TOKEN) return null;
+  return new Promise((resolve) => {
+    const req = require('https').request({
+      hostname: 'api.telegram.org',
+      path: '/bot' + BOT_TOKEN + '/getMe',
+      method: 'GET',
+      timeout: 4000
+    }, (r) => {
+      let raw = '';
+      r.on('data', (c) => { raw += c; });
+      r.on('end', () => {
+        try {
+          const body = JSON.parse(raw);
+          if (body && body.ok && body.result && body.result.username) {
+            botUsernameCache = { username: body.result.username, ts: Date.now() };
+            resolve(body.result.username);
+          } else resolve(null);
+        } catch { resolve(null); }
+      });
+    });
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.end();
+  });
+}
+
+/* ---------- статика (админка) ---------- */
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -93,13 +128,14 @@ function serveStatic(req, res, baseDir, urlPath) {
 
 /* ---------- обработчики публичного API ---------- */
 
-function apiState(req, res) {
+async function apiState(req, res) {
   const stage = store.stage();
+  const botUsername = await fetchBotUsername();
   sendJson(res, 200, {
     stage,
     votingOpensAt: store.db.dates.votingStart,
     votingClosesAt: store.db.dates.votingEnd,
-    voteUrl: stage === 'voting' ? (store.db.voteUrl || null) : null,
+    telegramBot: BOT_TOKEN ? (botUsername || null) : null,
     resultsAvailable: !!store.db.results
   }, { 'Cache-Control': 'public, max-age=30' });
 }
@@ -124,15 +160,16 @@ async function apiVote(req, res, body) {
   let voterId = null;
   let actor = null;
 
-  // Вариант B: страница-миниаппа передаёт initData в Authorization: Bearer
   const auth = req.headers.authorization || '';
   if (auth.startsWith('Bearer ') && BOT_TOKEN) {
-    const user = validateInitData(auth.slice(7).trim(), BOT_TOKEN);
-    if (!user) return sendJson(res, 401, { error: 'invalid initData' });
-    voterId = Number(user.id);
+    // Основной путь: Telegram Login Widget со страницы сайта.
+    // В теле приходят поля виджета (id, first_name, auth_date, hash, …).
+    const user = validateLoginWidget(body && body.telegram, BOT_TOKEN);
+    if (!user) return sendJson(res, 401, { error: 'invalid telegram login data' });
+    voterId = user.id;
     actor = 'tg:' + voterId;
   } else if (req.headers['x-internal-token'] && INTERNAL_VOTE_TOKEN) {
-    // Вариант A: сам бот голосует за пользователя по внутреннему токену
+    // Служебный путь (если жюри решит принимать голоса ботом):
     if (req.headers['x-internal-token'] !== INTERNAL_VOTE_TOKEN) {
       return sendJson(res, 401, { error: 'invalid internal token' });
     }
@@ -589,7 +626,7 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         service: 'degrabackend',
         year: store.db.year,
-        endpoints: ['/health', '/api/state', '/api/categories', '/api/results', '/vote', '/admin']
+        endpoints: ['/health', '/api/state', '/api/categories', '/api/results', '/admin']
       });
     }
 
@@ -599,13 +636,6 @@ const server = http.createServer(async (req, res) => {
         return res.end();
       }
       return serveStatic(req, res, path.join(__dirname, 'admin'), pathname.slice('/admin'.length) || '/');
-    }
-    if (pathname === '/vote' || pathname.startsWith('/vote/')) {
-      if (pathname === '/vote') {
-        res.writeHead(301, { Location: '/vote/' });
-        return res.end();
-      }
-      return serveStatic(req, res, path.join(__dirname, 'vote'), pathname.slice('/vote'.length) || '/');
     }
 
     sendJson(res, 404, { error: 'not found' });

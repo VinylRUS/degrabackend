@@ -11,7 +11,6 @@ WORKDIR /app
 COPY package.json server.js seed.json ./
 COPY lib ./lib
 COPY admin ./admin
-COPY vote ./vote
 
 # данные переживают деплой: Bothost сохраняет /app/data между обновлениями
 RUN mkdir -p /app/data
