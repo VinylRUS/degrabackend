@@ -15,11 +15,13 @@ COPY admin ./admin
 # данные переживают деплой: Bothost сохраняет /app/data между обновлениями
 RUN mkdir -p /app/data
 
+# единственная зависимость: pg — заявки сообщества живут в PostgreSQL Bothost
+COPY package-lock.json ./
+RUN npm ci --omit=dev || npm install --omit=dev
+
 ENV NODE_ENV=production \
     PORT=3000 \
     HOST=0.0.0.0
-
-# зависимостей нет — npm install не нужен
 
 EXPOSE 3000
 

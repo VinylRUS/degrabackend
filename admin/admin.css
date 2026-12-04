@@ -371,6 +371,8 @@ textarea.field__input { resize: vertical; min-height: 56px; }
 .app__meta { font-family: var(--font-narrow); font-size: 13.5px; letter-spacing: .05em; color: var(--paper-dim); }
 .app__meta a { color: var(--paper-dim); text-decoration: underline dotted; }
 .app__comment { font-style: italic; color: var(--paper); opacity: .85; font-size: 15px; }
+.app__links { font-family: var(--font-narrow); font-size: 13.5px; letter-spacing: .04em; color: var(--paper-dim); margin-top: 3px; }
+.app__links a { color: var(--paper); text-decoration: underline dotted; margin-right: 6px; }
 .app__actions { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; }
 
 .status-stamp {
@@ -389,6 +391,7 @@ textarea.field__input { resize: vertical; min-height: 56px; }
 .status-stamp--pending { color: var(--ink-red); }
 .status-stamp--approved { color: var(--ok); }
 .status-stamp--rejected { color: var(--paper-dim); }
+.status-stamp--queued { color: var(--paper-dim); border-style: dashed; transform: rotate(2deg); }
 
 /* ---------- номинации ---------- */
 

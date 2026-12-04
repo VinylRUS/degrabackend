@@ -95,12 +95,15 @@ $('#login-form').addEventListener('submit', async (e) => {
   try {
     await api('/api/admin/login', {
       method: 'POST',
-      body: JSON.stringify({ password: $('#login-password').value })
+      body: JSON.stringify({
+        login: $('#login-name').value.trim() || undefined,
+        password: $('#login-password').value
+      })
     });
     $('#login-password').value = '';
     showApp();
   } catch (ex) {
-    err.textContent = ex.status === 401 ? 'Пароль не принят.' : ('Ошибка: ' + ex.message);
+    err.textContent = ex.status === 401 ? 'Логин или пароль не приняты.' : ('Ошибка: ' + ex.message);
     err.hidden = false;
   }
 });
@@ -133,6 +136,10 @@ $('#tabs').addEventListener('click', (e) => {
 async function loadOverview() {
   let ov;
   try { ov = await api('/api/admin/overview'); } catch (e) { return toast(e.message, true); }
+
+  $('#now-date').textContent = ov.jury
+    ? new Date().toLocaleDateString('ru-RU', { timeZone: 'Europe/Moscow', day: 'numeric', month: 'long', year: 'numeric' }) + ' · жюри: ' + ov.jury
+    : $('#now-date').textContent;
 
   const cards = [
     { label: 'Стадия', value: STAGE_LABELS[ov.stage] || ov.stage, red: ov.stage !== ov.autoStage, note: ov.stage !== ov.autoStage ? 'закреплена вручную' : 'по календарю' },
@@ -167,6 +174,13 @@ async function loadOverview() {
   $('#ov-auth-hint').innerHTML = ov.voteAuthConfigured
     ? 'Приём голосов настроен (BOT_TOKEN или INTERNAL_VOTE_TOKEN задан).'
     : 'Приём голосов <b>не настроен</b>: задайте переменную окружения BOT_TOKEN (миниапп) или INTERNAL_VOTE_TOKEN (бот) — иначе /api/vote отвечает 503.';
+
+  /* хранилище заявок: postgres (бот) или db.json (резерв) */
+  if (ov.storage === 'sql') {
+    $('#ov-auth-hint').innerHTML += ' Заявки хранятся в PostgreSQL (' + esc(String(ov.storage)) + '), подаются ботом: /start → /application.';
+  } else if (ov.storage === 'sql-down') {
+    $('#ov-auth-hint').innerHTML += ' <b>PostgreSQL недоступен</b> — заявки временно не поступают, проверьте DATABASE_URL.';
+  }
 }
 
 $('#ov-stages').addEventListener('click', async (e) => {
@@ -237,11 +251,14 @@ async function loadApplications() {
       <div>
         <div class="app__name">${esc(a.name)}
           <span class="status-stamp status-stamp--${a.status}">${a.status === 'pending' ? 'на рассмотрении' : a.status === 'approved' ? 'в шортлисте' : 'отклонена'}</span>
+          ${a.queueAcked === false ? '<span class="status-stamp status-stamp--queued">из очереди</span>' : ''}
         </div>
         <div class="app__meta">
           №${a.id} · ${esc(catTitle[a.categoryId] || a.categoryId)} · ${msk(a.createdAt)}
-          ${a.link ? ` · <a href="${esc(a.link)}" target="_blank" rel="noopener">ссылка</a>` : ''}
+          ${a.from ? ` · подал: ${esc(a.from.name || '')}${a.from.username ? ' (@' + esc(a.from.username) + ')' : ''}` : ''}
         </div>
+        ${(a.links && a.links.length) ? `<div class="app__links">Примеры работ: ${a.links.map((l) =>
+          `<a href="${esc(l)}" target="_blank" rel="noopener">${esc(shortUrl(l))}</a>`).join(' · ')}</div>` : ''}
         ${a.comment ? `<div class="app__comment">«${esc(a.comment)}»</div>` : ''}
       </div>
       <div class="app__actions">
@@ -251,6 +268,11 @@ async function loadApplications() {
         <button class="mini-btn mini-btn--danger" data-act="delete" data-id="${a.id}">Удалить</button>
       </div>
     </article>`).join('');
+}
+
+function shortUrl(u) {
+  const s = String(u || '');
+  return s.length > 40 ? s.slice(0, 38) + '…' : s;
 }
 
 $('#app-filters').addEventListener('click', (e) => {

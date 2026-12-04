@@ -14,6 +14,8 @@ const crypto = require('crypto');
 const { Store } = require('./lib/store');
 const { validateLoginWidget } = require('./lib/telegram');
 const { slugify, uniqueSlug, readBody, parseCookies, sendJson, makeRateLimiter, isIsoDate } = require('./lib/util');
+const pg = require('./lib/pg');
+const { startBot, stopBot, APPLY_CATEGORIES } = require('./lib/bot');
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -25,26 +27,41 @@ const CORS_ORIGINS = (process.env.CORS_ORIGINS ||
   'https://2026.degradach.ru,http://localhost:8000,http://localhost:3000,http://127.0.0.1:8000,http://127.0.0.1:8899')
   .split(',').map((s) => s.trim()).filter(Boolean);
 
+/* Индивидуальные логины жюри: JURY_LOGINS="pepegovich:пароль1,vinylrus:пароль2".
+ * Каждому — своя сессия и своё имя в журнале действий (кто одобрил заявку).
+ * Если не задан — жюри входит единым ADMIN_PASSWORD как раньше (актор «admin»). */
+const JURY_LOGINS = (process.env.JURY_LOGINS || '')
+  .split(',').map((s) => s.trim()).filter(Boolean)
+  .map((pair) => {
+    const i = pair.indexOf(':');
+    return i > 0 ? { name: pair.slice(0, i), password: pair.slice(i + 1) } : null;
+  }).filter(Boolean);
+
 const store = new Store();
 const rate = makeRateLimiter();
-const sessions = new Map(); // token -> expires (ms)
+const sessions = new Map(); // token -> { name, expires (ms) }
 
 const STAGES = ['applications', 'moderation', 'voting', 'results'];
 const SESSION_TTL = 12 * 3600 * 1000;
 
 /* ---------- сессии админки ---------- */
 
-function createSession() {
+function createSession(name) {
   const token = crypto.randomBytes(24).toString('hex');
-  sessions.set(token, Date.now() + SESSION_TTL);
+  sessions.set(token, { name: name || 'admin', expires: Date.now() + SESSION_TTL });
   return token;
 }
 function sessionOk(req) {
   const cookies = parseCookies(req.headers.cookie);
   const token = cookies.deg_admin;
   if (!token || !sessions.has(token)) return false;
-  if (Date.now() > sessions.get(token)) { sessions.delete(token); return false; }
+  if (Date.now() > sessions.get(token).expires) { sessions.delete(token); return false; }
   return true;
+}
+/** Имя члена жюри для журнала действий (из сессии). */
+function sessionName(req) {
+  const token = parseCookies(req.headers.cookie).deg_admin;
+  return (token && sessions.get(token) && sessions.get(token).name) || 'admin';
 }
 function clientIp(req) {
   return (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '?';
@@ -255,12 +272,23 @@ async function apiApplications(req, res, body) {
 
 async function adminLogin(req, res, body) {
   if (!rate('login:' + clientIp(req), 5, 60000)) return sendJson(res, 429, { error: 'too many attempts' });
-  if (!body || typeof body.password !== 'string' || body.password !== ADMIN_PASSWORD) {
-    return sendJson(res, 401, { error: 'неверный пароль' });
+
+  /* индивидуальный логин жюри (JURY_LOGINS) или единый пароль (ADMIN_PASSWORD) */
+  let name = null;
+  if (body && typeof body.login === 'string' && typeof body.password === 'string') {
+    const jury = JURY_LOGINS.find((j) => j.name === body.login.trim());
+    if (jury && jury.password === body.password) name = jury.name;
   }
-  const token = createSession();
-  await store.audit('admin', 'login', { ip: clientIp(req) });
-  sendJson(res, 200, { ok: true }, {
+  if (!name) {
+    if (!body || typeof body.password !== 'string' || body.password !== ADMIN_PASSWORD) {
+      return sendJson(res, 401, { error: 'неверный логин или пароль' });
+    }
+    name = 'admin';
+  }
+
+  const token = createSession(name);
+  await store.audit(name, 'login', { ip: clientIp(req), mode: name === 'admin' ? 'общий пароль' : 'жюри' });
+  sendJson(res, 200, { ok: true, name }, {
     'Set-Cookie': `deg_admin=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_TTL / 1000}`
   });
 }
@@ -271,9 +299,26 @@ function adminLogout(req, res) {
   sendJson(res, 200, { ok: true }, { 'Set-Cookie': 'deg_admin=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0' });
 }
 
-function adminOverview(req, res) {
+async function adminOverview(req, res) {
   const t = store.tally();
   const totalVotes = Object.values(t.counts).reduce((s, m) => s + Object.values(m).reduce((x, y) => x + y, 0), 0);
+
+  /* заявки: postgres (бот) или db.json (резерв) */
+  let applications = 0;
+  let applicationsPending = 0;
+  let storage = 'json';
+  if (pg.pool) {
+    try {
+      const all = await pg.listApplications();
+      applications = all.length;
+      applicationsPending = all.filter((a) => a.status === 'pending').length;
+      storage = 'sql';
+    } catch (e) { storage = 'sql-down'; }
+  } else {
+    applications = store.db.applications.length;
+    applicationsPending = store.db.applications.filter((a) => a.status === 'pending').length;
+  }
+
   sendJson(res, 200, {
     stage: store.stage(),
     autoStage: store.autoStage(),
@@ -282,11 +327,13 @@ function adminOverview(req, res) {
     voteUrl: store.db.voteUrl,
     source: store.db.source,
     year: store.db.year,
+    jury: sessionName(req),
+    storage,
     counts: {
       categories: store.db.categories.length,
       nominees: store.db.categories.reduce((s, c) => s + c.nominees.length, 0),
-      applications: store.db.applications.length,
-      applicationsPending: store.db.applications.filter((a) => a.status === 'pending').length,
+      applications,
+      applicationsPending,
       voters: t.voters,
       votes: totalVotes
     },
@@ -327,33 +374,81 @@ async function adminUpdateState(req, res, body) {
     changes.source = body.source;
   }
   await store.save();
-  await store.audit('admin', 'state_changed', changes);
+  await store.audit(sessionName(req), 'state_changed', changes);
   sendJson(res, 200, { ok: true, stage: store.stage() });
 }
 
-function adminApplications(req, res) {
-  const status = new URL(req.url, 'http://x').searchParams.get('status');
-  const list = store.db.applications
-    .filter((a) => !status || a.status === status)
-    .sort((a, b) => b.id - a.id);
-  sendJson(res, 200, { applications: list });
+async function adminApplications(req, res) {
+  if (!pg.pool) {
+    /* резерв: без DATABASE_URL работаем со старым db.json-списком */
+    const status = new URL(req.url, 'http://x').searchParams.get('status');
+    const list = store.db.applications
+      .filter((a) => !status || a.status === status)
+      .sort((a, b) => b.id - a.id);
+    return sendJson(res, 200, { applications: list, storage: 'json' });
+  }
+  try {
+    const status = new URL(req.url, 'http://x').searchParams.get('status');
+    const list = await pg.listApplications(status || null);
+    return sendJson(res, 200, { applications: list, storage: 'sql' });
+  } catch (e) {
+    return sendJson(res, 503, { error: 'хранилище заявок недоступно: ' + e.message });
+  }
 }
 
 async function adminAppAction(req, res, id, action, body) {
+  const actor = sessionName(req);
+
+  if (pg.pool) {
+    /* --- заявки бота: postgres --- */
+    let app = null;
+    try { app = await pg.getApplication(id); } catch (e) { return sendJson(res, 503, { error: 'хранилище заявок недоступно' }); }
+    if (!app) return sendJson(res, 404, { error: 'application not found' });
+
+    if (action === 'reject') {
+      await pg.updateApplication(id, { status: 'rejected' });
+      await store.audit(actor, 'application_rejected', { id, name: app.name });
+      return sendJson(res, 200, { ok: true });
+    }
+    if (action === 'delete') {
+      try { await pg.pool.query(`DELETE FROM ${pg.tableName()} WHERE id = $1`, [id]); } catch (e) { return sendJson(res, 503, { error: 'хранилище заявок недоступно' }); }
+      await store.audit(actor, 'application_deleted', { id, name: app.name });
+      return sendJson(res, 200, { ok: true });
+    }
+
+    /* approve: заявка становится номинантом своей категории, примеры работ — с ней */
+    const cat = store.category(app.categoryId);
+    if (!cat) return sendJson(res, 400, { error: 'категория больше не существует: ' + app.categoryId });
+    const nomId = uniqueSlug(slugify(app.name), store.allNomineeIds());
+    cat.nominees.push({
+      id: nomId,
+      name: app.name,
+      note: app.comment ? app.comment.slice(0, 100) : null,
+      links: app.links && app.links.length ? app.links : null, /* примеры работ с заявки */
+      position: cat.nominees.length + 1,
+      fromApplication: app.id
+    });
+    await pg.updateApplication(id, { status: 'approved', nominee_slug: nomId });
+    await store.save();
+    await store.audit(actor, 'application_approved', { id, name: app.name, nomineeId: nomId, categoryId: cat.id });
+    return sendJson(res, 200, { ok: true, nomineeId: nomId });
+  }
+
+  /* --- резервный путь db.json --- */
   const app = store.db.applications.find((a) => a.id === id);
   if (!app) return sendJson(res, 404, { error: 'application not found' });
 
   if (action === 'reject') {
     app.status = 'rejected';
     await store.save();
-    await store.audit('admin', 'application_rejected', { id, name: app.name });
+    await store.audit(actor, 'application_rejected', { id, name: app.name });
     return sendJson(res, 200, { ok: true });
   }
 
   if (action === 'delete') {
     store.db.applications = store.db.applications.filter((a) => a.id !== id);
     await store.save();
-    await store.audit('admin', 'application_deleted', { id, name: app.name });
+    await store.audit(actor, 'application_deleted', { id, name: app.name });
     return sendJson(res, 200, { ok: true });
   }
 
@@ -365,13 +460,14 @@ async function adminAppAction(req, res, id, action, body) {
     id: nomId,
     name: app.name,
     note: app.comment ? app.comment.slice(0, 100) : null,
+    links: app.links && app.links.length ? app.links : null,
     position: cat.nominees.length + 1,
     fromApplication: app.id
   });
   app.status = 'approved';
   app.nomineeId = nomId;
   await store.save();
-  await store.audit('admin', 'application_approved', { id, name: app.name, nomineeId: nomId, categoryId: cat.id });
+  await store.audit(actor, 'application_approved', { id, name: app.name, nomineeId: nomId, categoryId: cat.id });
   sendJson(res, 200, { ok: true, nomineeId: nomId });
 }
 
@@ -387,7 +483,7 @@ async function adminCategoryCreate(req, res, body) {
     nominees: []
   });
   await store.save();
-  await store.audit('admin', 'category_created', { id, title });
+  await store.audit(sessionName(req), 'category_created', { id, title });
   sendJson(res, 201, { ok: true, id });
 }
 
@@ -401,7 +497,7 @@ async function adminCategoryUpdate(req, res, id, body) {
   }
   if (body.note !== undefined) cat.note = String(body.note).trim() || null;
   await store.save();
-  await store.audit('admin', 'category_updated', { id });
+  await store.audit(sessionName(req), 'category_updated', { id });
   sendJson(res, 200, { ok: true });
 }
 
@@ -411,7 +507,7 @@ async function adminCategoryDelete(req, res, id) {
   if (store.db.categories.length === before) return sendJson(res, 404, { error: 'category not found' });
   store.db.applications.forEach((a) => { if (a.categoryId === id && a.status === 'pending') a.status = 'rejected'; });
   await store.save();
-  await store.audit('admin', 'category_deleted', { id });
+  await store.audit(sessionName(req), 'category_deleted', { id });
   sendJson(res, 200, { ok: true });
 }
 
@@ -427,7 +523,7 @@ async function adminNomineeCreate(req, res, catId, body) {
     position: cat.nominees.length + 1
   });
   await store.save();
-  await store.audit('admin', 'nominee_created', { categoryId: catId, id, name });
+  await store.audit(sessionName(req), 'nominee_created', { categoryId: catId, id, name });
   sendJson(res, 201, { ok: true, id });
 }
 
@@ -441,7 +537,7 @@ async function adminNomineeUpdate(req, res, catId, nomId, body) {
   }
   if (body.note !== undefined) nom.note = String(body.note).trim() || null;
   await store.save();
-  await store.audit('admin', 'nominee_updated', { categoryId: catId, id: nomId });
+  await store.audit(sessionName(req), 'nominee_updated', { categoryId: catId, id: nomId });
   sendJson(res, 200, { ok: true });
 }
 
@@ -452,7 +548,7 @@ async function adminNomineeDelete(req, res, catId, nomId) {
   cat.nominees = cat.nominees.filter((n) => n.id !== nomId);
   if (cat.nominees.length === before) return sendJson(res, 404, { error: 'nominee not found' });
   await store.save();
-  await store.audit('admin', 'nominee_deleted', { categoryId: catId, id: nomId });
+  await store.audit(sessionName(req), 'nominee_deleted', { categoryId: catId, id: nomId });
   sendJson(res, 200, { ok: true });
 }
 
@@ -463,7 +559,7 @@ async function adminReorder(req, res, body) {
     if (cat) cat.position = i + 1;
   });
   await store.save();
-  await store.audit('admin', 'categories_reordered', { ids: body.ids });
+  await store.audit(sessionName(req), 'categories_reordered', { ids: body.ids });
   sendJson(res, 200, { ok: true });
 }
 
@@ -476,7 +572,7 @@ async function adminNomineeReorder(req, res, catId, body) {
     if (n) n.position = i + 1;
   });
   await store.save();
-  await store.audit('admin', 'nominees_reordered', { categoryId: catId, ids: body.ids });
+  await store.audit(sessionName(req), 'nominees_reordered', { categoryId: catId, ids: body.ids });
   sendJson(res, 200, { ok: true });
 }
 
@@ -507,7 +603,7 @@ async function adminFinalize(req, res, body) {
   };
   store.db.stageOverride = 'results';
   await store.save();
-  await store.audit('admin', 'results_finalized', { categories: computed.length });
+  await store.audit(sessionName(req), 'results_finalized', { categories: computed.length });
   sendJson(res, 200, { ok: true, tiesResolved: !!override });
 }
 
@@ -535,7 +631,10 @@ async function handleApi(req, res, pathname) {
   const seg = pathname.split('/').filter(Boolean); // ['api', ...]
 
   // --- публичные ---
-  if (method === 'GET' && pathname === '/health') return sendJson(res, 200, { ok: true });
+  if (method === 'GET' && pathname === '/health') {
+    const pgState = await pg.ping();
+    return sendJson(res, 200, { ok: true, storage: pgState.mode, storageOk: pgState.ok });
+  }
   if (method === 'GET' && pathname === '/api/state') return apiState(req, res);
   if (method === 'GET' && pathname === '/api/categories') return apiCategories(req, res);
   if (method === 'GET' && pathname === '/api/results') return apiResults(req, res);
@@ -608,7 +707,7 @@ async function apiApplicationsAsAdmin(req, res, body) {
   };
   store.db.applications.push(app);
   await store.save();
-  await store.audit('admin', 'application_added', { id: app.id, name });
+  await store.audit(sessionName(req), 'application_added', { id: app.id, name });
   sendJson(res, 201, { ok: true, id: app.id });
 }
 
@@ -661,18 +760,28 @@ server.on('error', (e) => {
 server.listen(PORT, HOST, () => {
   console.log(`degrabackend слушает http://${HOST}:${PORT}`);
   console.log(`каталог данных: ${store.dir}`);
-  if (!process.env.ADMIN_PASSWORD) {
+  if (pg.pool) console.log(`хранилище заявок: PostgreSQL, таблица ${pg.tableName()}`);
+  else console.log('хранилище заявок: db.json (DATABASE_URL не задан)');
+  if (!process.env.ADMIN_PASSWORD && !JURY_LOGINS.length) {
     console.log(`ВНИМАНИЕ: ADMIN_PASSWORD не задан, сгенерирован разовый пароль: ${ADMIN_PASSWORD}`);
   }
   if (!BOT_TOKEN && !INTERNAL_VOTE_TOKEN) {
     console.log('ВНИМАНИЕ: не заданы BOT_TOKEN / INTERNAL_VOTE_TOKEN — приём голосов отключён (503).');
   }
+
+  /* бот приёма заявок: тот же BOT_TOKEN, что у Login Widget */
+  startBot({
+    store,
+    audit: (actor, action, payload) => store.audit(actor, action, payload),
+    stageNow: () => store.stage()
+  });
 });
 
 /* аккуратное закрытие */
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
     console.log('получен ' + sig + ', останавливаемся…');
+    stopBot();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 3000).unref();
   });
