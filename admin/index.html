@@ -43,9 +43,9 @@
         </div>
         <nav class="tabs" id="tabs">
           <button class="tabs__btn" data-tab="overview">Обзор</button>
-          <button class="tabs__btn" data-tab="applications">Заявки</button>
+          <button class="tabs__btn" data-tab="applications">Заявки<span class="tabs__badge" id="badge-apps" hidden></span></button>
           <button class="tabs__btn" data-tab="categories">Номинации</button>
-          <button class="tabs__btn" data-tab="tallies">Голоса</button>
+          <button class="tabs__btn" data-tab="tallies">Голоса<span class="tabs__badge tabs__badge--ok" id="badge-voters" hidden></span></button>
           <button class="tabs__btn" data-tab="results">Итоги</button>
           <button class="tabs__btn" data-tab="audit">Журнал</button>
           <span class="tabs__spring"></span>
@@ -83,9 +83,7 @@
         </div>
 
         <div class="panel">
-          <h2 class="panel__title">Ссылка голосования и режим шортлиста</h2>
-          <label class="field"><span class="field__label">voteUrl (кнопка/бот/миниапп; пусто = скрыто)</span>
-            <input class="field__input" type="url" id="vote-url" placeholder="https://t.me/… или https://…/vote"></label>
+          <h2 class="panel__title">Режим шортлиста</h2>
           <div class="row">
             <span class="field__label">Источник шортлиста:</span>
             <label class="chip"><input type="radio" name="source" value="demo"> demo — на сайте плашка «демо»</label>
@@ -101,13 +99,17 @@
         <div class="panel">
           <div class="row row--between">
             <h2 class="panel__title">Заявки на номинирование</h2>
-            <div class="filters" id="app-filters">
-              <button class="chip-btn active" data-status="pending">На рассмотрении</button>
-              <button class="chip-btn" data-status="approved">Одобрены</button>
-              <button class="chip-btn" data-status="rejected">Отклонены</button>
-              <button class="chip-btn" data-status="">Все</button>
+            <div class="row" style="margin:0">
+              <div class="filters" id="app-filters">
+                <button class="chip-btn active" data-status="pending">На рассмотрении</button>
+                <button class="chip-btn" data-status="approved">Одобрены</button>
+                <button class="chip-btn" data-status="rejected">Отклонены</button>
+                <button class="chip-btn" data-status="">Все</button>
+              </div>
+              <button class="ghost-btn" id="app-refresh">Обновить</button>
             </div>
           </div>
+          <p class="hint" id="app-summary"></p>
           <div id="app-list" class="app-list"></div>
         </div>
       </section>
@@ -129,10 +131,12 @@
 
       <!-- Голоса -->
       <section class="view" id="view-tallies" hidden>
+        <div class="cards" id="dash-cards"></div>
         <div class="panel">
           <div class="row row--between">
             <h2 class="panel__title">Текущий подсчёт</h2>
-            <div class="row">
+            <div class="row" style="margin:0">
+              <label class="chip"><input type="checkbox" id="tally-auto" checked> авто-обновление</label>
               <button class="ghost-btn" id="tally-refresh">Обновить</button>
               <button class="ghost-btn" id="export-btn">Экспорт бюллетеней</button>
             </div>

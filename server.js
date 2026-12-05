@@ -21,8 +21,7 @@ const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || crypto.randomBytes(12).toString('hex');
-const INTERNAL_VOTE_TOKEN = process.env.INTERNAL_VOTE_TOKEN || null; // для бота (вариант A спеки)
-const BOT_TOKEN = process.env.BOT_TOKEN || null;                     // для initData (вариант B спеки)
+const BOT_TOKEN = process.env.BOT_TOKEN || null; // Telegram: Login Widget на сайте + бот приёма заявок
 const CORS_ORIGINS = (process.env.CORS_ORIGINS ||
   'https://2026.degradach.ru,http://localhost:8000,http://localhost:3000,http://127.0.0.1:8000,http://127.0.0.1:8899')
   .split(',').map((s) => s.trim()).filter(Boolean);
@@ -187,24 +186,14 @@ async function apiVote(req, res, body) {
 
   const auth = req.headers.authorization || '';
   if (auth.startsWith('Bearer ') && BOT_TOKEN) {
-    // Основной путь: Telegram Login Widget со страницы сайта.
+    // Единственный путь: Telegram Login Widget со страницы сайта.
     // В теле приходят поля виджета (id, first_name, auth_date, hash, …).
     const user = validateLoginWidget(body && body.telegram, BOT_TOKEN);
     if (!user) return sendJson(res, 401, { error: 'invalid telegram login data' });
     voterId = user.id;
     actor = 'tg:' + voterId;
-  } else if (req.headers['x-internal-token'] && INTERNAL_VOTE_TOKEN) {
-    // Служебный путь (если жюри решит принимать голоса ботом):
-    if (req.headers['x-internal-token'] !== INTERNAL_VOTE_TOKEN) {
-      return sendJson(res, 401, { error: 'invalid internal token' });
-    }
-    if (!Number.isFinite(Number(body && body.voterId))) {
-      return sendJson(res, 400, { error: 'voterId required for internal voting' });
-    }
-    voterId = Number(body.voterId);
-    actor = 'bot:' + voterId;
   } else {
-    return sendJson(res, 503, { error: 'voting auth is not configured (BOT_TOKEN / INTERNAL_VOTE_TOKEN)' });
+    return sendJson(res, 503, { error: 'voting auth is not configured (BOT_TOKEN)' });
   }
 
   // --- валидация бюллетеня ---
@@ -239,33 +228,6 @@ async function apiVote(req, res, body) {
   await store.addBallot(voterId, ballot);
   await store.audit(actor, 'vote_accepted', { received: Object.keys(ballot).length });
   sendJson(res, 201, { ok: true, received: Object.keys(ballot).length });
-}
-
-async function apiApplications(req, res, body) {
-  if (store.stage() === 'results') return sendJson(res, 403, { error: 'applications are closed' });
-  if (!rate('app:' + clientIp(req), 5, 60000)) return sendJson(res, 429, { error: 'too many requests' });
-
-  const categoryId = body && body.categoryId;
-  const name = (body && body.name || '').trim();
-  const link = (body && body.link || '').trim() || null;
-  const comment = (body && body.comment || '').trim() || null;
-
-  if (!store.category(categoryId)) return sendJson(res, 400, { error: 'unknown category' });
-  if (name.length < 2 || name.length > 80) return sendJson(res, 400, { error: 'name must be 2–80 chars' });
-  if (link && !/^https?:\/\/.{3,500}$/.test(link)) return sendJson(res, 400, { error: 'link must be http(s) url' });
-  if (comment && comment.length > 500) return sendJson(res, 400, { error: 'comment too long' });
-
-  store.db.appCounter += 1;
-  const app = {
-    id: store.db.appCounter,
-    categoryId, name, link, comment,
-    status: 'pending',
-    createdAt: new Date().toISOString()
-  };
-  store.db.applications.push(app);
-  await store.save();
-  await store.audit('public', 'application_submitted', { id: app.id, categoryId, name });
-  sendJson(res, 201, { ok: true, id: app.id });
 }
 
 /* ---------- обработчики админ-API ---------- */
@@ -303,28 +265,22 @@ async function adminOverview(req, res) {
   const t = store.tally();
   const totalVotes = Object.values(t.counts).reduce((s, m) => s + Object.values(m).reduce((x, y) => x + y, 0), 0);
 
-  /* заявки: postgres (бот) или db.json (резерв) */
+  /* заявки: только postgres (бот) */
   let applications = 0;
   let applicationsPending = 0;
-  let storage = 'json';
-  if (pg.pool) {
-    try {
-      const all = await pg.listApplications();
-      applications = all.length;
-      applicationsPending = all.filter((a) => a.status === 'pending').length;
-      storage = 'sql';
-    } catch (e) { storage = 'sql-down'; }
-  } else {
-    applications = store.db.applications.length;
-    applicationsPending = store.db.applications.filter((a) => a.status === 'pending').length;
-  }
+  let storage = 'sql-down';
+  try {
+    const all = await pg.listApplications();
+    applications = all.length;
+    applicationsPending = all.filter((a) => a.status === 'pending').length;
+    storage = 'sql';
+  } catch (e) { /* база недоступна — панель покажет предупреждение */ }
 
   sendJson(res, 200, {
     stage: store.stage(),
     autoStage: store.autoStage(),
     stageOverride: store.db.stageOverride,
     dates: store.db.dates,
-    voteUrl: store.db.voteUrl,
     source: store.db.source,
     year: store.db.year,
     jury: sessionName(req),
@@ -338,7 +294,7 @@ async function adminOverview(req, res) {
       votes: totalVotes
     },
     resultsPublished: !!store.db.results,
-    voteAuthConfigured: !!(BOT_TOKEN || INTERNAL_VOTE_TOKEN)
+    voteAuthConfigured: !!BOT_TOKEN
   });
 }
 
@@ -361,13 +317,6 @@ async function adminUpdateState(req, res, body) {
       }
     }
   }
-  if ('voteUrl' in body) {
-    if (body.voteUrl !== null && !/^https?:\/\/.{3,300}$/.test(String(body.voteUrl))) {
-      return sendJson(res, 400, { error: 'voteUrl must be http(s) or null' });
-    }
-    store.db.voteUrl = body.voteUrl || null;
-    changes.voteUrl = store.db.voteUrl;
-  }
   if ('source' in body) {
     if (!['demo', 'jury'].includes(body.source)) return sendJson(res, 400, { error: 'source: demo|jury' });
     store.db.source = body.source;
@@ -379,14 +328,6 @@ async function adminUpdateState(req, res, body) {
 }
 
 async function adminApplications(req, res) {
-  if (!pg.pool) {
-    /* резерв: без DATABASE_URL работаем со старым db.json-списком */
-    const status = new URL(req.url, 'http://x').searchParams.get('status');
-    const list = store.db.applications
-      .filter((a) => !status || a.status === status)
-      .sort((a, b) => b.id - a.id);
-    return sendJson(res, 200, { applications: list, storage: 'json' });
-  }
   try {
     const status = new URL(req.url, 'http://x').searchParams.get('status');
     const list = await pg.listApplications(status || null);
@@ -399,76 +340,38 @@ async function adminApplications(req, res) {
 async function adminAppAction(req, res, id, action, body) {
   const actor = sessionName(req);
 
-  if (pg.pool) {
-    /* --- заявки бота: postgres --- */
-    let app = null;
-    try { app = await pg.getApplication(id); } catch (e) { return sendJson(res, 503, { error: 'хранилище заявок недоступно' }); }
-    if (!app) return sendJson(res, 404, { error: 'application not found' });
-
-    if (action === 'reject') {
-      await pg.updateApplication(id, { status: 'rejected' });
-      await store.audit(actor, 'application_rejected', { id, name: app.name });
-      return sendJson(res, 200, { ok: true });
-    }
-    if (action === 'delete') {
-      try { await pg.pool.query(`DELETE FROM ${pg.tableName()} WHERE id = $1`, [id]); } catch (e) { return sendJson(res, 503, { error: 'хранилище заявок недоступно' }); }
-      await store.audit(actor, 'application_deleted', { id, name: app.name });
-      return sendJson(res, 200, { ok: true });
-    }
-
-    /* approve: заявка становится номинантом своей категории, примеры работ — с ней */
-    const cat = store.category(app.categoryId);
-    if (!cat) return sendJson(res, 400, { error: 'категория больше не существует: ' + app.categoryId });
-    const nomId = uniqueSlug(slugify(app.name), store.allNomineeIds());
-    cat.nominees.push({
-      id: nomId,
-      name: app.name,
-      note: app.comment ? app.comment.slice(0, 100) : null,
-      links: app.links && app.links.length ? app.links : null, /* примеры работ с заявки */
-      position: cat.nominees.length + 1,
-      fromApplication: app.id
-    });
-    await pg.updateApplication(id, { status: 'approved', nominee_slug: nomId });
-    await store.save();
-    await store.audit(actor, 'application_approved', { id, name: app.name, nomineeId: nomId, categoryId: cat.id });
-    return sendJson(res, 200, { ok: true, nomineeId: nomId });
-  }
-
-  /* --- резервный путь db.json --- */
-  const app = store.db.applications.find((a) => a.id === id);
+  /* заявки бота: postgres */
+  let app = null;
+  try { app = await pg.getApplication(id); } catch (e) { return sendJson(res, 503, { error: 'хранилище заявок недоступно' }); }
   if (!app) return sendJson(res, 404, { error: 'application not found' });
 
   if (action === 'reject') {
-    app.status = 'rejected';
-    await store.save();
+    await pg.updateApplication(id, { status: 'rejected' });
     await store.audit(actor, 'application_rejected', { id, name: app.name });
     return sendJson(res, 200, { ok: true });
   }
-
   if (action === 'delete') {
-    store.db.applications = store.db.applications.filter((a) => a.id !== id);
-    await store.save();
+    try { await pg.pool.query(`DELETE FROM ${pg.tableName()} WHERE id = $1`, [id]); } catch (e) { return sendJson(res, 503, { error: 'хранилище заявок недоступно' }); }
     await store.audit(actor, 'application_deleted', { id, name: app.name });
     return sendJson(res, 200, { ok: true });
   }
 
-  // approve: заявка становится номинантом своей категории
+  /* approve: заявка становится номинантом своей категории, примеры работ — с ней */
   const cat = store.category(app.categoryId);
-  if (!cat) return sendJson(res, 400, { error: 'category no longer exists: ' + app.categoryId });
+  if (!cat) return sendJson(res, 400, { error: 'категория больше не существует: ' + app.categoryId });
   const nomId = uniqueSlug(slugify(app.name), store.allNomineeIds());
   cat.nominees.push({
     id: nomId,
     name: app.name,
     note: app.comment ? app.comment.slice(0, 100) : null,
-    links: app.links && app.links.length ? app.links : null,
+    links: app.links && app.links.length ? app.links : null, /* примеры работ с заявки */
     position: cat.nominees.length + 1,
     fromApplication: app.id
   });
-  app.status = 'approved';
-  app.nomineeId = nomId;
+  await pg.updateApplication(id, { status: 'approved', nominee_slug: nomId });
   await store.save();
   await store.audit(actor, 'application_approved', { id, name: app.name, nomineeId: nomId, categoryId: cat.id });
-  sendJson(res, 200, { ok: true, nomineeId: nomId });
+  return sendJson(res, 200, { ok: true, nomineeId: nomId });
 }
 
 async function adminCategoryCreate(req, res, body) {
@@ -505,7 +408,12 @@ async function adminCategoryDelete(req, res, id) {
   const before = store.db.categories.length;
   store.db.categories = store.db.categories.filter((c) => c.id !== id);
   if (store.db.categories.length === before) return sendJson(res, 404, { error: 'category not found' });
-  store.db.applications.forEach((a) => { if (a.categoryId === id && a.status === 'pending') a.status = 'rejected'; });
+
+  /* заявки этой категории в postgres больше не примут — отклоняем неразобранные */
+  if (pg.pool) {
+    try { await pg.pool.query(`UPDATE ${pg.tableName()} SET status = 'rejected' WHERE category_id = $1 AND status = 'pending'`, [id]); }
+    catch (e) { /* база недоступна — не критично */ }
+  }
   await store.save();
   await store.audit(sessionName(req), 'category_deleted', { id });
   sendJson(res, 200, { ok: true });
@@ -639,7 +547,8 @@ async function handleApi(req, res, pathname) {
   if (method === 'GET' && pathname === '/api/categories') return apiCategories(req, res);
   if (method === 'GET' && pathname === '/api/results') return apiResults(req, res);
   if (method === 'POST' && pathname === '/api/vote') return apiVote(req, res, body);
-  if (method === 'POST' && pathname === '/api/applications') return apiApplications(req, res, body);
+  /* заявки на номинирование принимает только Telegram-бот (lib/bot.js) —
+   * публичного HTTP-эндпоинта нет */
 
   // --- админские ---
   const isAdmin = seg[0] === 'api' && seg[1] === 'admin';
@@ -683,32 +592,9 @@ async function handleApi(req, res, pathname) {
     if (seg[2] === 'applications' && seg.length === 4 && method === 'DELETE') {
       return adminAppAction(req, res, Number(seg[3]), 'delete', body);
     }
-    if (seg[2] === 'applications' && seg.length === 3 && method === 'POST') {
-      // ручное добавление заявки жюри
-      return apiApplicationsAsAdmin(req, res, body);
-    }
   }
 
   sendJson(res, 404, { error: 'not found', path: pathname });
-}
-
-/* заявка от жюри — без публичных ограничений, сразу pending */
-async function apiApplicationsAsAdmin(req, res, body) {
-  const categoryId = body && body.categoryId;
-  const name = (body && body.name || '').trim();
-  if (!store.category(categoryId)) return sendJson(res, 400, { error: 'unknown category' });
-  if (name.length < 2 || name.length > 80) return sendJson(res, 400, { error: 'name must be 2–80 chars' });
-  store.db.appCounter += 1;
-  const app = {
-    id: store.db.appCounter, categoryId, name,
-    link: (body.link || '').trim() || null,
-    comment: (body.comment || '').trim() || null,
-    status: 'pending', createdAt: new Date().toISOString()
-  };
-  store.db.applications.push(app);
-  await store.save();
-  await store.audit(sessionName(req), 'application_added', { id: app.id, name });
-  sendJson(res, 201, { ok: true, id: app.id });
 }
 
 /* ---------- HTTP-сервер ---------- */
@@ -761,12 +647,12 @@ server.listen(PORT, HOST, () => {
   console.log(`degrabackend слушает http://${HOST}:${PORT}`);
   console.log(`каталог данных: ${store.dir}`);
   if (pg.pool) console.log(`хранилище заявок: PostgreSQL, таблица ${pg.tableName()}`);
-  else console.log('хранилище заявок: db.json (DATABASE_URL не задан)');
+  else console.log('ВНИМАНИЕ: DATABASE_URL не задан — бот не сможет принимать заявки (задайте переменную).');
   if (!process.env.ADMIN_PASSWORD && !JURY_LOGINS.length) {
     console.log(`ВНИМАНИЕ: ADMIN_PASSWORD не задан, сгенерирован разовый пароль: ${ADMIN_PASSWORD}`);
   }
-  if (!BOT_TOKEN && !INTERNAL_VOTE_TOKEN) {
-    console.log('ВНИМАНИЕ: не заданы BOT_TOKEN / INTERNAL_VOTE_TOKEN — приём голосов отключён (503).');
+  if (!BOT_TOKEN) {
+    console.log('ВНИМАНИЕ: не задан BOT_TOKEN — приём голосов и заявок отключён.');
   }
 
   /* бот приёма заявок: тот же BOT_TOKEN, что у Login Widget */

@@ -169,6 +169,21 @@ body::before {
 .tabs__spring { flex: 1; }
 .tabs__btn--logout { color: var(--ink-red); }
 
+/* бейджи-счётчики на вкладках */
+.tabs__badge {
+  display: inline-block;
+  margin-left: 7px;
+  padding: 1px 7px 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--bg);
+  background: var(--ink-red);
+  border-radius: 999px;
+  vertical-align: 2px;
+}
+.tabs__badge--ok { background: var(--ok); }
+
 /* ---------- общие блоки ---------- */
 
 .main { padding: 26px 18px 60px; }
@@ -449,13 +464,41 @@ textarea.field__input { resize: vertical; min-height: 56px; }
 }
 .tally-cat__title small { color: var(--paper-dim); font-weight: 400; letter-spacing: .08em; }
 
-.bar-row { display: grid; grid-template-columns: minmax(150px, 1fr) 3fr 52px; gap: 10px; align-items: center; padding: 3px 0; }
+.bar-row { display: grid; grid-template-columns: minmax(150px, 1fr) 3fr 52px 48px; gap: 10px; align-items: center; padding: 3px 0; }
 .bar-row__name { font-size: 15px; overflow-wrap: anywhere; }
 .bar-row__bar { height: 14px; background: #0f0c08; border: 1px solid var(--line-soft); position: relative; }
 .bar-row__fill { position: absolute; inset: 1px auto 1px 1px; background: var(--paper-dim); }
 .bar-row--leader .bar-row__fill { background: var(--ink-red); }
 .bar-row--leader .bar-row__name { color: var(--paper); font-weight: 700; }
 .bar-row__num { font-family: var(--font-mono); text-align: right; color: var(--paper-dim); }
+.bar-row__pct { font-family: var(--font-mono); text-align: right; color: var(--paper-dim); font-size: 13px; }
+.bar-row__lead {
+  display: inline-block;
+  margin-left: 8px;
+  font-family: var(--font-narrow);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--ink-red);
+  border: 1px solid currentColor;
+  padding: 0 5px;
+  border-radius: 2px;
+  white-space: nowrap;
+  vertical-align: 1px;
+}
+.tally-cat--tie .tally-cat__title { color: var(--ink-red); }
+.tie-flag {
+  font-family: var(--font-narrow);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--ink-red);
+  border: 1px dashed var(--ink-red);
+  padding: 1px 6px;
+  white-space: nowrap;
+}
 
 /* ---------- таблица ---------- */
 
@@ -538,5 +581,5 @@ textarea.field__input { resize: vertical; min-height: 56px; }
   .login__title { font-size: 46px; }
   .card__value { font-size: 30px; }
   .nom { grid-template-columns: 1fr; }
-  .bar-row { grid-template-columns: 1fr 2fr 44px; }
+  .bar-row { grid-template-columns: 1fr 2fr 44px 40px; }
 }

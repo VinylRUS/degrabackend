@@ -118,10 +118,11 @@ $('#logout').addEventListener('click', async () => {
 function switchTab(name) {
   $$('.tabs__btn[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   $$('.view').forEach((v) => { v.hidden = v.id !== 'view-' + name; });
+  stopTallyAuto();
   if (name === 'overview') loadOverview();
   if (name === 'applications') loadApplications();
   if (name === 'categories') loadCategories();
-  if (name === 'tallies') loadTallies();
+  if (name === 'tallies') { loadTallies(); startTallyAuto(); }
   if (name === 'results') loadResults();
   if (name === 'audit') loadAudit();
 }
@@ -168,19 +169,26 @@ async function loadOverview() {
   $('#date-moderationEnd').value = toInput(ov.dates.moderationEnd);
   $('#date-votingStart').value = toInput(ov.dates.votingStart);
   $('#date-votingEnd').value = toInput(ov.dates.votingEnd);
-  $('#vote-url').value = ov.voteUrl || '';
   $$('input[name="source"]').forEach((r) => { r.checked = r.value === ov.source; });
 
   $('#ov-auth-hint').innerHTML = ov.voteAuthConfigured
-    ? 'Приём голосов настроен (BOT_TOKEN или INTERNAL_VOTE_TOKEN задан).'
-    : 'Приём голосов <b>не настроен</b>: задайте переменную окружения BOT_TOKEN (миниапп) или INTERNAL_VOTE_TOKEN (бот) — иначе /api/vote отвечает 503.';
+    ? 'Приём голосов настроен (BOT_TOKEN задан). Вход избирателей — через Telegram на сайте 2026.degradach.ru.'
+    : 'Приём голосов <b>не настроен</b>: задайте переменную окружения BOT_TOKEN — иначе /api/vote отвечает 503.';
 
-  /* хранилище заявок: postgres (бот) или db.json (резерв) */
+  /* хранилище заявок: postgres (бот) */
   if (ov.storage === 'sql') {
-    $('#ov-auth-hint').innerHTML += ' Заявки хранятся в PostgreSQL (' + esc(String(ov.storage)) + '), подаются ботом: /start → /application.';
-  } else if (ov.storage === 'sql-down') {
+    $('#ov-auth-hint').innerHTML += ' Заявки хранятся в PostgreSQL, подаются ботом: /start → /application.';
+  } else {
     $('#ov-auth-hint').innerHTML += ' <b>PostgreSQL недоступен</b> — заявки временно не поступают, проверьте DATABASE_URL.';
   }
+
+  /* бейджи на вкладках */
+  const bApps = $('#badge-apps');
+  bApps.textContent = ov.counts.applicationsPending;
+  bApps.hidden = !(ov.counts.applicationsPending > 0);
+  const bVoters = $('#badge-voters');
+  bVoters.textContent = ov.counts.voters;
+  bVoters.hidden = !(ov.counts.voters > 0);
 }
 
 $('#ov-stages').addEventListener('click', async (e) => {
@@ -220,7 +228,7 @@ $('#meta-save').addEventListener('click', async () => {
   try {
     await api('/api/admin/state', {
       method: 'PUT',
-      body: JSON.stringify({ voteUrl: $('#vote-url').value.trim() || null, source })
+      body: JSON.stringify({ source })
     });
     toast('Сохранено');
     loadOverview();
@@ -242,8 +250,18 @@ async function loadApplications() {
 
   const list = $('#app-list');
   if (!data.applications.length) {
+    $('#app-summary').textContent = '';
     list.innerHTML = '<p class="empty">Здесь пока пусто — как в чате в 6 утра.</p>';
     return;
+  }
+
+  const sum = $(`#app-summary`);
+  if (appFilter) {
+    sum.textContent = 'Показаны заявки со статусом «' +
+      (appFilter === 'pending' ? 'на рассмотрении' : appFilter === 'approved' ? 'одобрены' : 'отклонены') +
+      '»: ' + data.applications.length + '.';
+  } else {
+    sum.textContent = 'Всего заявок: ' + data.applications.length + '.';
   }
 
   list.innerHTML = data.applications.map((a) => `
@@ -282,6 +300,8 @@ $('#app-filters').addEventListener('click', (e) => {
   $$('#app-filters .chip-btn').forEach((x) => x.classList.toggle('active', x === b));
   loadApplications();
 });
+
+$('#app-refresh').addEventListener('click', loadApplications);
 
 $('#app-list').addEventListener('click', async (e) => {
   const b = e.target.closest('.mini-btn');
@@ -461,26 +481,72 @@ $('#cat-list').addEventListener('click', async (e) => {
 
 function renderTallies(data, target) {
   target.innerHTML = data.categories.map((c) => {
+    const total = c.nominees.reduce((s, n) => s + n.votes, 0);
     const max = Math.max(1, ...c.nominees.map((n) => n.votes));
-    const rows = c.nominees.map((n) => `
-      <div class="bar-row${n.votes === max && n.votes > 0 ? ' bar-row--leader' : ''}">
-        <span class="bar-row__name">${esc(n.name)}</span>
+    const leaders = c.nominees.filter((n) => n.votes === max && n.votes > 0);
+    const tie = leaders.length > 1;
+    const rows = c.nominees.map((n) => {
+      const pct = total ? Math.round(n.votes / total * 100) : 0;
+      const isLead = n.votes === max && n.votes > 0;
+      return `
+      <div class="bar-row${isLead ? ' bar-row--leader' : ''}">
+        <span class="bar-row__name">${esc(n.name)}${isLead ? `<span class="bar-row__lead">${tie ? 'ничья' : 'лидер'}</span>` : ''}</span>
         <span class="bar-row__bar"><span class="bar-row__fill" style="width:${Math.round(n.votes / max * 100)}%"></span></span>
         <span class="bar-row__num">${n.votes}</span>
-      </div>`).join('');
-    return `<div class="tally-cat"><h3 class="tally-cat__title">${esc(c.title)} <small>· ${esc(c.id)}</small></h3>${rows}</div>`;
+        <span class="bar-row__pct">${pct}%</span>
+      </div>`;
+    }).join('');
+    return `<div class="tally-cat${tie ? ' tally-cat--tie' : ''}">
+      <h3 class="tally-cat__title">${esc(c.title)}${tie ? ' <span class="tie-flag">⚠ ничья</span>' : ''} <small>· ${esc(c.id)}</small></h3>${rows}</div>`;
   }).join('');
+}
+
+function renderDash(data) {
+  const totalVotes = data.categories.reduce((s, c) => s + c.nominees.reduce((x, n) => x + n.votes, 0), 0);
+  const withNominees = data.categories.filter((c) => c.nominees.length);
+  const ties = withNominees.filter((c) => {
+    const max = Math.max(0, ...c.nominees.map((n) => n.votes));
+    return max > 0 && c.nominees.filter((n) => n.votes === max).length > 1;
+  });
+  const cards = [
+    { label: 'Бюллетени', value: data.voters, note: 'избирателей отдало голос' },
+    { label: 'Голоса', value: totalVotes, note: 'по всем категориям' },
+    { label: 'Категории', value: withNominees.length, note: 'с номинантами' },
+    { label: 'Ничьи', value: ties.length, red: ties.length > 0, note: ties.length ? 'решить перед итогами' : 'не обнаружено' }
+  ];
+  $('#dash-cards').innerHTML = cards.map((c) => `
+    <div class="card">
+      <div class="card__label">${esc(c.label)}</div>
+      <div class="card__value${c.red ? ' card__value--red' : ''}">${esc(c.value)}</div>
+      <div class="card__note">${esc(c.note)}</div>
+    </div>`).join('');
 }
 
 async function loadTallies() {
   try {
     const data = await api('/api/admin/tallies');
     lastTallies = data;
-    $('#tally-voters').textContent = `Бюллетеней подано: ${data.voters}. Подсчёт живой, обновляется по кнопке.`;
+    const upd = new Date().toLocaleTimeString('ru-RU', { timeZone: 'Europe/Moscow' });
+    $('#tally-voters').textContent = `Бюллетеней подано: ${data.voters} · обновлено в ${upd} (МСК) · авто-обновление каждые 20 с.`;
+    renderDash(data);
     renderTallies(data, $('#tally-list'));
+    const bVoters = $('#badge-voters');
+    bVoters.textContent = data.voters;
+    bVoters.hidden = !(data.voters > 0);
   } catch (e) { toast(e.message, true); }
 }
 
+/* авто-обновление дашборда, пока открыта вкладка «Голоса» */
+let tallyTimer = null;
+function startTallyAuto() {
+  stopTallyAuto();
+  if ($('#tally-auto').checked) tallyTimer = setInterval(loadTallies, 20000);
+}
+function stopTallyAuto() {
+  if (tallyTimer) { clearInterval(tallyTimer); tallyTimer = null; }
+}
+
+$('#tally-auto').addEventListener('change', startTallyAuto);
 $('#tally-refresh').addEventListener('click', loadTallies);
 $('#export-btn').addEventListener('click', () => {
   window.open('/api/admin/export', '_blank');
